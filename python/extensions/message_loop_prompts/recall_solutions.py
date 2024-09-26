@@ -1,8 +1,10 @@
 from agent import Agent
 from python.helpers.extension import Extension
 from python.helpers.files import read_file
-from python.helpers.vector_db import get_or_create
+from python.helpers.vector_db import Area
 import json
+from python.helpers import errors, files
+from python.tools.memory_tool import get_db
 
 
 class RecallSolutions(Extension):
@@ -15,59 +17,81 @@ class RecallSolutions(Extension):
     async def execute(self, loop_data={}, **kwargs):
 
         iter = loop_data.get("iteration", 0)
-        if iter % RecallSolutions.INTERVAL == 0:  # every 3 iterations (or the first one) recall solution memories
+        if (
+            iter % RecallSolutions.INTERVAL == 0
+        ):  # every 3 iterations (or the first one) recall solution memories
             await self.search_solutions(loop_data=loop_data, **kwargs)
 
-
     async def search_solutions(self, loop_data={}, **kwargs):
-        self.agent.context.log.log(
-            type="info", content="Searching memory for solutions...", temp=False
-        )
-
-        # get system message and chat history for util llm
-        msgs_text = self.agent.concat_messages(
-            self.agent.history[-RecallSolutions.HISTORY:]
-        )  # only last X messages
-        system = self.agent.read_prompt(
-            "memory.solutions_query.sys.md", history=msgs_text
-        )
-
-        # call util llm to summarize conversation
-        query = await self.agent.call_utility_llm(
-            system=system, msg=loop_data["message"]
-        )
-
-        # get solutions database
-        vdb = get_or_create(
-            logger=self.agent.context.log,
-            embeddings_model=self.agent.config.embeddings_model,
-            memory_dir="./memory/solutions",
-            knowledge_dir="",
-        )
-
-        solutions = vdb.search_similarity_threshold(
-            query=query, results=RecallSolutions.RESULTS, threshold=RecallSolutions.THRESHOLD
-        )
-
-        if not isinstance(solutions, list) or len(solutions) == 0:
+        # try:
+            # show temp info message
             self.agent.context.log.log(
-                type="info", content="No successful solution memories found.", temp=False
-            )
-            return
-        else:
-            self.agent.context.log.log(
-                type="info",
-                content=f"{len(solutions)} successful solution memories found.",
-                temp=False,
+                type="info", content="Searching memory for solutions...", temp=True
             )
 
-       # concatenate solution.page_content in solutions:
-        solutions_text = ""
-        for solution in solutions:
-            solutions_text += solution.page_content + "\n\n"
+            # show full util message, this will hide temp message immediately if turned on
+            log_item = self.agent.context.log.log(
+                type="util",
+                heading="Searching memory for solutions...",
+            )
 
-        # place to prompt
-        solutions_prompt = self.agent.read_prompt("agent.system.solutions.md", solutions=solutions_text)
+            # get system message and chat history for util llm
+            msgs_text = self.agent.concat_messages(
+                self.agent.history[-RecallSolutions.HISTORY :]
+            )  # only last X messages
+            system = self.agent.read_prompt(
+                "memory.solutions_query.sys.md", history=msgs_text
+            )
 
-        # append to system message
-        loop_data["system"] += solutions_prompt
+            # log query streamed by LLM
+            def log_callback(content):
+                log_item.stream(query=content)
+
+            # call util llm to summarize conversation
+            query = await self.agent.call_utility_llm(
+                system=system, msg=loop_data["message"], callback=log_callback
+            )
+
+            # get solutions database
+            vdb = get_db(self.agent)
+
+            solutions = vdb.search_similarity_threshold(
+                query=query,
+                results=RecallSolutions.RESULTS,
+                threshold=RecallSolutions.THRESHOLD,
+                filter=f"area == '{Area.SOLUTIONS.value}'"
+            )
+
+            # log the short result
+            if not isinstance(solutions, list) or len(solutions) == 0:
+                log_item.update(
+                    heading="No successful solution memories found.",
+                )
+                return
+            else:
+                log_item.update(
+                    heading=f"\n\n{len(solutions)} successful solution memories found.",
+                )
+
+            # concatenate solution.page_content in solutions:
+            solutions_text = ""
+            for solution in solutions:
+                solutions_text += solution.page_content + "\n\n"
+            solutions_text = solutions_text.strip()
+
+            # log the full results
+            log_item.update(solutions=solutions_text)
+
+            # place to prompt
+            solutions_prompt = self.agent.read_prompt(
+                "agent.system.solutions.md", solutions=solutions_text
+            )
+
+            # append to system message
+            loop_data["system"] += solutions_prompt
+
+        # except Exception as e:
+        #     err = errors.format_error(e)
+        #     self.agent.context.log.log(
+        #         type="error", heading="Recall solutions extension error:", content=err
+        #     )
