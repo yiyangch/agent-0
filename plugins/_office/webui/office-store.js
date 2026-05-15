@@ -204,7 +204,7 @@ const model = {
   },
 
   async create(kind = "document", format = "") {
-    const fmt = String(format || (kind === "spreadsheet" ? "ods" : kind === "presentation" ? "odp" : "md")).toLowerCase();
+    const fmt = String(format || (kind === "spreadsheet" ? "ods" : kind === "presentation" ? "odp" : "odt")).toLowerCase();
     const title = this.defaultTitle(kind, fmt);
     await this.openSession({
       action: "create",
@@ -242,6 +242,18 @@ const model = {
       if (response?.ok === false) {
         this.error = response.error || "Document could not be opened.";
         return null;
+      }
+      if (response?.requires_editor) {
+        const document = normalizeDocument(response.document || response);
+        this.setMessage(`${documentLabel(document)} opens in Editor.`);
+        await openSurface("editor", {
+          path: document.path || response.path || "",
+          file_id: document.file_id || response.file_id || "",
+          refresh: true,
+          source: "office-editor-handoff",
+        });
+        await this.refresh();
+        return response;
       }
       if (response?.requires_desktop || this.isDesktopDocument(response)) {
         const document = normalizeDocument(response.document || response);
@@ -650,7 +662,9 @@ const model = {
   async runNewMenuAction(action = "") {
     const normalized = String(action || "").trim().toLowerCase();
     if (normalized === "open") return await this.openFileBrowser();
-    if (normalized === "markdown") return await this.create("document", "md");
+    if (normalized === "markdown") {
+      return await openSurface("editor", { source: "office-editor-handoff" });
+    }
     if (normalized === "writer") return await this.create("document", "odt");
     if (normalized === "spreadsheet") return await this.create("spreadsheet", "ods");
     if (normalized === "presentation") return await this.create("presentation", "odp");
@@ -672,10 +686,6 @@ const model = {
         <button type="button" class="office-new-menu-item" role="menuitem" data-office-new-action="open">
           <span class="material-symbols-outlined" aria-hidden="true">folder_open</span>
           <span>Open</span>
-        </button>
-        <button type="button" class="office-new-menu-item" role="menuitem" data-office-new-action="markdown">
-          <span class="material-symbols-outlined" aria-hidden="true">article</span>
-          <span>Markdown</span>
         </button>
         <button type="button" class="office-new-menu-item" role="menuitem" data-office-new-action="writer">
           <span class="material-symbols-outlined" aria-hidden="true">description</span>
